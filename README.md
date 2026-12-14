@@ -37,3 +37,7 @@ The custom domain file lives in `public/CNAME` and is copied into the build outp
 The ASCII masthead is actual text in `src/App.jsx`. The local IBM Plex Mono font
 and MOS 6502 die photograph are in `public/assets`; attribution and license links
 are retained in `public/assets/ATTRIBUTION.txt`.
+
+## Hammond Easter egg
+
+The draggable hamster is an original SVG and React implementation inspired by the interaction on [Chazm's site](https://chazmball.com/). It does not load or redistribute that site's model, animations, or code. Hammond is an Overwatch character from Blizzard Entertainment.
