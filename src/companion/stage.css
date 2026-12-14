@@ -1,0 +1,20 @@
+.companion-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 260ms cubic-bezier(.16, 1, .3, 1);
+}
+
+.companion-stage[data-ready="true"] {
+  opacity: 1;
+}
+
+.companion-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
