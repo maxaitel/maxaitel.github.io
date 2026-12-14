@@ -41,7 +41,6 @@ const idleTracks =
   STIFFNESS = 17,
   DAMPING = 7.4,
   GROUND = -0.975,
-  FLOOR_OFFSET = 0,
   GRAVITY = -9.8,
   LANDING_TIME = 0.16,
   DRAG_GRAVITY = 1450,
@@ -64,8 +63,13 @@ function disposeScene(root) {
   });
 }
 
-function getScale() {
-  return (window.innerWidth < 640 ? 0.525 : window.innerWidth < 1000 ? 0.6 : 0.675) * 0.5;
+function getScale(width, height) {
+  if (width < 768 || window.matchMedia("(pointer: coarse)").matches) {
+    // Keep a finger-sized target in landscape without covering the text in portrait.
+    const pixels = MathUtils.clamp(Math.min(width * 0.22, height * 0.18), 68, 96);
+    return (pixels * 2) / height;
+  }
+  return (width < 1000 ? 0.6 : 0.675) * 0.5;
 }
 
 export function mount(stage) {
@@ -163,13 +167,19 @@ export function mount(stage) {
     targetPoint = new Vector3(),
     projection = new Vector3(),
     bounds = new Box3();
-  // Start in the left margin so the first frame leaves the résumé readable.
+  const touchScreen =
+    navigator.maxTouchPoints > 0 || window.matchMedia("(any-pointer: coarse)").matches;
+  const touchTarget = touchScreen ? document.createElement("div") : null;
+  // Leave the left-aligned text clear on phones and the main column clear on desktop.
   const gutter = document.querySelector("main").getBoundingClientRect().left;
   let width = window.innerWidth,
     height = window.innerHeight,
     halfWidth = HALF_HEIGHT * (width / height),
-    scale = getScale(),
-    positionZ = worldZ(Math.max(gutter / 2, height * scale * 0.26)),
+    scale = getScale(width, height),
+    floorOffset = touchScreen ? 24 / height : 0,
+    positionZ = worldZ(
+      width < 768 ? width - height * scale * 0.32 : Math.max(gutter / 2, height * scale * 0.26),
+    ),
     targetZ = positionZ,
     speedZ = 0,
     previousSpeed = 0,
@@ -183,7 +193,7 @@ export function mount(stage) {
     visible = !document.hidden,
     lastTime = performance.now(),
     elapsed = 0,
-    positionY = GROUND,
+    positionY = GROUND + floorOffset,
     speedY = 0,
     state = "grounded",
     airWeight = 0,
@@ -191,6 +201,9 @@ export function mount(stage) {
     side = null,
     drag = null,
     pointerId = null,
+    touchSamples = null,
+    touchFlight = false,
+    tap = null,
     bodyAngle = 0,
     throwZ = 0,
     throwY = 0,
@@ -204,6 +217,11 @@ export function mount(stage) {
   renderer.domElement.className = "companion-canvas";
   renderer.domElement.setAttribute("aria-hidden", "true");
   stage.appendChild(renderer.domElement);
+  if (touchTarget) {
+    touchTarget.className = "companion-grab";
+    touchTarget.addEventListener("lostpointercapture", cancel);
+    stage.appendChild(touchTarget);
+  }
   camera.position.set(5, 0, 0);
   camera.up.set(0, 1, 0);
   camera.lookAt(0, 0, 0);
@@ -254,7 +272,8 @@ export function mount(stage) {
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, width < 700 ? 1.25 : 1.5));
     renderer.setSize(width, height, false);
-    scale = getScale();
+    scale = getScale(width, height);
+    floorOffset = touchScreen ? 24 / height : 0;
     if (pivot) {
       pivot.scale.setScalar(scale);
     }
@@ -561,32 +580,70 @@ export function mount(stage) {
     );
   }
 
-  function move(event) {
-    if (pointerId !== null && event.pointerId !== pointerId) return;
+  // Reuse the projected mesh bounds from the floor check. The rest of the canvas
+  // stays transparent to touches, so scroll and pinch zoom keep working.
+  function positionTouchTarget() {
+    const left = screenX(bounds.max.z);
+    const top = ((camera.top - bounds.max.y) * height) / 2;
+    const w = Math.max(48, screenX(bounds.min.z) - left + 12);
+    const h = Math.max(48, ((bounds.max.y - bounds.min.y) * height) / 2 + 12);
+    touchTarget.style.width = Math.round(w) + "px";
+    touchTarget.style.height = Math.round(h) + "px";
+    touchTarget.style.transform = `translate3d(${Math.round(left - 6)}px, ${Math.round(top - 6)}px, 0)`;
+  }
+
+  function follow(event) {
     tracking = true;
     pointerX = event.clientX;
     pointerY = event.clientY;
-    const z = worldZ(pointerX),
-      margin = scale * 0.28;
-    targetZ = MathUtils.clamp(z, -halfWidth + margin, halfWidth - margin);
+    const margin = scale * (event.pointerType === "touch" ? 0.46 : 0.28);
+    targetZ = MathUtils.clamp(worldZ(pointerX), -halfWidth + margin, halfWidth - margin);
   }
 
-  function release(keepTracking) {
-    if (state !== "hanging") {
-      pointerId = null;
-      return;
-    }
+  function move(event) {
+    if (pointerId !== null && event.pointerId !== pointerId) return;
+    if (event.pointerType === "touch" && pointerId === null) return;
+    follow(event);
+    if (touchSamples) sampleTouch(event);
+  }
+
+  function sampleTouch(event) {
+    const time = event.timeStamp;
+    touchSamples.push({ x: event.clientX, y: event.clientY, time });
+    while (touchSamples.length > 1 && touchSamples[0].time < time - 100) touchSamples.shift();
+  }
+
+  function release(keepTracking, event) {
+    if (state !== "hanging") return;
     state = "airborne";
     side = null;
-    speedZ = MathUtils.clamp(throwZ, -1.5, 1.5);
-    speedY = MathUtils.clamp(throwY, -1.4, 1);
+    touchFlight = touchSamples !== null;
+    if (touchFlight) {
+      // Use the last 100 ms of finger motion, independent of WebGL frame rate.
+      // Holding before release drops him straight down. A cancelled gesture also drops.
+      speedZ = speedY = 0;
+      if (event) {
+        sampleTouch(event);
+        const first = touchSamples[0];
+        const dt = Math.max(16, event.timeStamp - first.time);
+        const unitsPerSecond = ((camera.top - camera.bottom) * 1000) / (height * dt);
+        speedZ = MathUtils.clamp((first.x - event.clientX) * unitsPerSecond, -2.2, 2.2);
+        speedY = MathUtils.clamp((first.y - event.clientY) * unitsPerSecond, -3.2, 3.6);
+      }
+      touchSamples = null;
+    } else {
+      speedZ = MathUtils.clamp(throwZ, -1.5, 1.5);
+      speedY = MathUtils.clamp(throwY, -1.4, 1);
+    }
     drag = null;
     pointerId = null;
     tracking = keepTracking;
     targetZ = positionZ;
   }
 
-  function leave() {
+  function leave(event) {
+    if (event.pointerType === "touch") return;
+    tap = null;
     tracking = false;
     targetZ = positionZ;
     release(false);
@@ -621,44 +678,71 @@ export function mount(stage) {
   function press(event) {
     if (
       event.defaultPrevented ||
+      event.button !== 0 ||
+      !event.isPrimary ||
+      pointerId !== null ||
       event.target?.closest?.("a,button,input,select,textarea,[contenteditable]")
     )
       return;
-    if (event.button === 0 && pointerId === null && hitTest(event.clientX, event.clientY)) {
-      event.preventDefault();
-      tracking = true;
-      pointerX = event.clientX;
-      pointerY = event.clientY;
-      pointerId = event.pointerId;
-      side = event.clientX < screenX(positionZ) ? "left" : "right";
-      drag = startDrag(side);
-      state = "hanging";
-      throwY = throwZ = 0;
-      bodyAngle = 0;
-      speedY = 0;
-      speedZ = 0;
-      targetZ = positionZ;
+    const finger = event.pointerType === "touch";
+    if (finger && event.target !== touchTarget) {
+      tap = { id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp };
+      return;
     }
+    if (!finger && !hitTest(event.clientX, event.clientY)) return;
+    event.preventDefault();
+    if (finger) {
+      touchTarget.setPointerCapture(event.pointerId);
+      touchSamples = [];
+      sampleTouch(event);
+    }
+    tap = null;
+    touchFlight = false;
+    tracking = true;
+    pointerX = event.clientX;
+    pointerY = event.clientY;
+    pointerId = event.pointerId;
+    side = event.clientX < screenX(positionZ) ? "left" : "right";
+    drag = startDrag(side);
+    state = "hanging";
+    throwY = throwZ = 0;
+    bodyAngle = 0;
+    speedY = 0;
+    speedZ = 0;
+    targetZ = positionZ;
   }
 
   function lift(event) {
-    if (pointerId !== null && event.pointerId === pointerId) {
-      release(true);
+    if (event.pointerId === pointerId) {
+      release(event.pointerType !== "touch", event);
+    } else if (tap?.id === event.pointerId) {
+      // A short tap replaces mouse hover on phones. Swipes belong to the page.
+      if (
+        event.timeStamp - tap.time < 350 &&
+        Math.hypot(event.clientX - tap.x, event.clientY - tap.y) < 10
+      ) {
+        follow(event);
+        // Let his head settle after a tap instead of staring at the last touched pixel.
+        tracking = false;
+      }
+      tap = null;
     }
   }
 
   function cancel(event) {
-    if (pointerId !== null && event.pointerId === pointerId) {
-      release(false);
-    }
+    if (tap?.id === event.pointerId) tap = null;
+    if (event.pointerId === pointerId) release(false);
   }
 
   function onResize() {
+    const fraction = screenX(positionZ) / width;
     resize();
-    targetZ = worldZ(pointerX);
-    const margin = scale * 0.28;
-    targetZ = MathUtils.clamp(targetZ, -halfWidth + margin, halfWidth - margin);
+    const margin = scale * (touchScreen ? 0.5 : 0.28);
+    if (touchScreen && pointerId === null) positionZ = worldZ(width * fraction);
     positionZ = MathUtils.clamp(positionZ, -halfWidth + margin, halfWidth - margin);
+    targetZ = touchScreen
+      ? positionZ
+      : MathUtils.clamp(worldZ(pointerX), -halfWidth + margin, halfWidth - margin);
   }
 
   function onVisibility() {
@@ -730,7 +814,7 @@ export function mount(stage) {
       pivot.scale.setScalar(scale);
       pivot.add(rig);
       body.add(pivot);
-      body.position.set(0, GROUND, positionZ);
+      body.position.set(0, positionY, positionZ);
       scene.add(body);
       head = rig.getObjectByName("Head");
       neck = rig.getObjectByName("Neck");
@@ -914,9 +998,9 @@ export function mount(stage) {
       if (drag) {
         solveDrag(drag, delta);
       }
-    } else if (landingTime > 0) {
+    } else if (landingTime > 0 && state === "grounded") {
       speedY = 0;
-      positionY = GROUND;
+      positionY = GROUND + floorOffset;
     } else {
       speedY = Math.max(speedY + GRAVITY * delta, -3.2);
       positionY += speedY * delta;
@@ -932,6 +1016,20 @@ export function mount(stage) {
             : overshoot * STIFFNESS - speedZ * DAMPING;
     if (state === "hanging") {
       speedZ = throwZ;
+    } else if (touchFlight) {
+      // Keep a fast flick within reach, even on a narrow screen.
+      const edge = halfWidth - scale * 0.46;
+      speedZ *= Math.exp(-1.15 * delta);
+      positionZ += speedZ * delta;
+      if (Math.abs(positionZ) > edge) {
+        positionZ = Math.sign(positionZ) * edge;
+        speedZ = -Math.sign(positionZ) * Math.abs(speedZ) * 0.36;
+      }
+      if (positionY > camera.top - scale) {
+        positionY = camera.top - scale;
+        speedY = Math.min(0, speedY);
+      }
+      targetZ = positionZ;
     } else {
       speedZ += acceleration * delta;
       speedZ = MathUtils.clamp(speedZ, -MAX_SPEED, MAX_SPEED);
@@ -1091,8 +1189,8 @@ export function mount(stage) {
     body.position.y = positionY;
     scene.updateMatrixWorld(true);
     bounds.setFromObject(pivot, true);
-    const penetration = camera.bottom + FLOOR_OFFSET - bounds.min.y,
-      landed = state === "airborne" && speedY <= 0 && positionY <= GROUND,
+    const penetration = camera.bottom + floorOffset - bounds.min.y,
+      landed = state === "airborne" && speedY <= 0 && positionY <= GROUND + floorOffset,
       grounded = state === "grounded" && landingTime <= 0,
       onFloor = landingTime > 0 || landed || (grounded && penetration >= 0);
     if (grounded && penetration >= 0) {
@@ -1102,9 +1200,13 @@ export function mount(stage) {
       }
     }
     if (landed) {
-      positionY = GROUND;
+      positionY = GROUND + floorOffset;
       speedY = 0;
       state = "grounded";
+      if (touchFlight) {
+        speedZ = 0;
+        touchFlight = false;
+      }
       landingTime = LANDING_TIME;
     }
     contact = MathUtils.damp(
@@ -1201,6 +1303,7 @@ export function mount(stage) {
       earTiltR.setFromAxisAngle(axisZ, -sway * 0.86);
       rightEar.quaternion.multiply(earTiltR);
     }
+    if (touchTarget && state !== "hanging") positionTouchTarget();
     if (stage.dataset.state !== state) stage.dataset.state = state;
     renderer.render(scene, camera);
   }
@@ -1211,6 +1314,7 @@ export function mount(stage) {
     if (disposed) return;
     delete stage.dataset.ready;
     delete stage.dataset.state;
+    touchTarget?.removeEventListener("lostpointercapture", cancel);
     stage.remove();
     disposed = true;
     window.cancelAnimationFrame(frame);

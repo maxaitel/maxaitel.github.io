@@ -18,3 +18,22 @@
   height: 100%;
   pointer-events: none;
 }
+
+/* Only a gesture that starts on Hammond should take over the browser's pan. */
+.companion-grab {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  border-radius: 30%;
+}
+
+/* Let the last row of links scroll fully above Hammond, wherever he landed. */
+body:has(.companion-grab) main {
+  margin-bottom: 128px;
+}

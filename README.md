@@ -40,13 +40,14 @@ are retained in `public/assets/ATTRIBUTION.txt`.
 
 ## Hammond
 
-The desktop companion reuses the pointer tracking, grab constraints, throw physics
+The site companion reuses the pointer tracking, grab constraints, throw physics
 and rig playback from [Chazm's site](https://chazmball.com/) (web component
 `HammondCharacter-MhexWGwI.js`). Hammond is a character from Blizzard
 Entertainment's Overwatch. The model, its embedded run cycle, and both supplied
 facial clips are in `src/companion/`. The site loads these files and Three.js
 locally. No requests to Chazm's site are required.
 
-At 768 px and wider, move the pointer to guide Hammond. Drag him around and
-release to throw him. Page links take priority. With reduced motion enabled
-or WebGL unavailable, the site skips the animated overlay.
+On desktop, move the pointer to guide Hammond. On a touchscreen, tap the page
+to call him over. Grab him and flick to throw, or pause before releasing to
+drop him. Only gestures starting on Hammond take over scrolling. When reduced
+motion is enabled or WebGL is unavailable, the site skips the overlay.

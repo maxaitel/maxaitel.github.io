@@ -1,7 +1,5 @@
 export function startCompanion() {
-  const desktop = window.matchMedia(
-    "(min-width: 768px) and (prefers-reduced-motion: no-preference)",
-  );
+  const motion = window.matchMedia("(prefers-reduced-motion: no-preference)");
   let current = 0;
   let detach;
 
@@ -13,10 +11,10 @@ export function startCompanion() {
 
   async function sync() {
     stop();
-    if (!desktop.matches) return;
+    if (!motion.matches) return;
     const version = current;
 
-    // Avoid loading Three.js on narrow screens and discard stale imports on resize.
+    // Ignore stale imports if the motion preference changes during loading.
     try {
       const { mount } = await import("./motion.js");
       if (current !== version) return;
@@ -32,11 +30,11 @@ export function startCompanion() {
     }
   }
 
-  desktop.addEventListener("change", sync);
+  motion.addEventListener("change", sync);
   sync();
   if (import.meta.hot) {
     import.meta.hot.dispose(() => {
-      desktop.removeEventListener("change", sync);
+      motion.removeEventListener("change", sync);
       stop();
     });
   }
